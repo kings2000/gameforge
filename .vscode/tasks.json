@@ -1,0 +1,29 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "GameForge: Run",
+            "type": "shell",
+            "command": "go run ./cmd/gameforge",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "GameForge: Test",
+            "type": "shell",
+            "command": "go test -v ./...",
+            "group": "test",
+            "problemMatcher": []
+        },
+        {
+            "label": "GameForge: Build",
+            "type": "shell",
+            "command": "go build -o bin/gameforge.exe ./cmd/gameforge",
+            "group": "build",
+            "problemMatcher": []
+        }
+    ]
+}
