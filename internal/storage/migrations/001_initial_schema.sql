@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS build_jobs (
     status TEXT NOT NULL,
     result_json TEXT,
     error TEXT NOT NULL DEFAULT '',
+    engine TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

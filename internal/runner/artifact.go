@@ -10,16 +10,16 @@ import (
 )
 
 type Artifact struct {
-	ID          string
-	BuildID     string
-	ProjectPath string
-	Name        string
-	Path        string
-	Engine      string
-	Platform    string
-	Size        int64
-	CreatedAt   time.Time
-	Checksum    string
+	ID          string    `json:"id"`
+	BuildID     string    `json:"build_id"`
+	ProjectPath string    `json:"project_path"`
+	Name        string    `json:"name"`
+	Path        string    `json:"path"`
+	Engine      string    `json:"engine"`
+	Platform    string    `json:"platform"`
+	Size        int64     `json:"size"`
+	CreatedAt   time.Time `json:"created_at"`
+	Checksum    string    `json:"checksum"`
 }
 
 func VerifyArtifact(path string) (int64, error) {

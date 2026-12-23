@@ -7,10 +7,12 @@ import (
 )
 
 type BuildJob struct {
-	ID        string
-	Status    runner.BuildStatus
-	Result    *runner.BuildResult
-	Error     string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID        string              `json:"id"`
+	Engine    string              `json:"engine"`
+	Platform  string              `json:"platform"`
+	Status    runner.BuildStatus  `json:"status"`
+	Result    *runner.BuildResult `json:"result,omitempty"`
+	Error     string              `json:"error,omitempty"`
+	CreatedAt time.Time           `json:"created_at"`
+	UpdatedAt time.Time           `json:"updated_at"`
 }

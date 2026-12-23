@@ -17,14 +17,14 @@ type BuildStatus string
 type BuildErrorType string
 
 type CommandResult struct {
-	Output   string
-	ExitCode int
-	Started  bool
+	Output   string `json:"output"`
+	ExitCode int    `json:"exit_code"`
+	Started  bool   `json:"started"`
 }
 
 type BuildErrorInfo struct {
-	Type    BuildErrorType
-	Message string
+	Type    BuildErrorType `json:"type"`
+	Message string         `json:"message"`
 }
 
 const (
@@ -36,40 +36,40 @@ const (
 )
 
 type BuildConfig struct {
-	EnginePath  string
-	ProjectPath string
-	Preset      string
-	OutputPath  string
-	Arguments   []string
+	EnginePath  string   `json:"engine_path"`
+	ProjectPath string   `json:"project_path"`
+	Preset      string   `json:"preset"`
+	OutputPath  string   `json:"output_path"`
+	Arguments   []string `json:"arguments"`
 }
 
 type BuildRequest struct {
-	ProjectPath      string
-	ProjectFile      string
-	EnginePath       string
-	Engine           string
-	Platform         string
-	BuildMode        string
-	Preset           string
-	OutputPath       string
-	Arguments        []string
-	UnityBuildMethod string
-	BuildProfile     string
+	ProjectPath      string   `json:"project_path"`
+	ProjectFile      string   `json:"project_file"`
+	EnginePath       string   `json:"engine_path"`
+	Engine           string   `json:"engine"`
+	Platform         string   `json:"platform"`
+	BuildMode        string   `json:"build_mode"`
+	Preset           string   `json:"preset"`
+	OutputPath       string   `json:"output_path"`
+	Arguments        []string `json:"arguments"`
+	UnityBuildMethod string   `json:"unity_build_method"`
+	BuildProfile     string   `json:"build_profile"`
 }
 
 type BuildResult struct {
-	ID            string
-	Status        BuildStatus
-	Output        string
-	ExitCode      int
-	Started       bool
-	Artifact      string
-	ArtifactSize  int64
-	StartedAt     time.Time
-	FinishedAt    time.Time
-	Duration      time.Duration
-	EngineVersion string
-	ErrorInfo     *BuildErrorInfo
+	ID            string          `json:"id"`
+	Status        BuildStatus     `json:"status"`
+	Output        string          `json:"output"`
+	ExitCode      int             `json:"exit_code"`
+	Started       bool            `json:"started"`
+	Artifact      string          `json:"artifact"`
+	ArtifactSize  int64           `json:"artifact_size"`
+	StartedAt     time.Time       `json:"started_at"`
+	FinishedAt    time.Time       `json:"finished_at"`
+	Duration      time.Duration   `json:"duration"`
+	EngineVersion string          `json:"engine_version"`
+	ErrorInfo     *BuildErrorInfo `json:"error_info,omitempty"`
 }
 
 type streamOutputWriter struct {

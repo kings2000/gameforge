@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/kings2000/gameforge/internal/api"
+	"github.com/kings2000/gameforge/internal/runner"
 	"github.com/kings2000/gameforge/internal/storage"
 )
 
@@ -32,6 +34,19 @@ func main() {
 	defer repo.Close()
 
 	server := api.NewServerWithRepository(repo, repo)
+
+	retentionPolicy := runner.RetentionPolicy{
+		MaxAgeDays: 30,
+		KeepLatest: 5,
+		DryRun:     true,
+	}
+
+	scheduler := server.StartRetentionScheduler(
+		retentionPolicy,
+		24*time.Hour,
+	)
+
+	defer scheduler.Stop()
 
 	mux := http.NewServeMux()
 	server.RegisterRoutes(mux)

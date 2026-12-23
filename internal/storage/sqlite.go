@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "embed"
@@ -34,6 +35,11 @@ func NewSQLiteRepository(dbPath string) (*SQLiteRepository, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize database schema: %w", err)
+	}
+
+	if err := ensureBuildJobColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate build job columns: %w", err)
 	}
 
 	var checksumExists bool
@@ -87,12 +93,15 @@ func (s *SQLiteRepository) Create(buildJob job.BuildJob) error {
 
 	_, err = s.db.Exec(`
 		INSERT INTO build_jobs
-		(id, status, result_json, error, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+		(id, status, result_json, error, engine, platform, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`,
 		buildJob.ID,
 		string(buildJob.Status),
 		resultJSON,
 		buildJob.Error,
+		buildJob.Engine,
+		buildJob.Platform,
 		buildJob.CreatedAt.Format(time.RFC3339Nano),
 		buildJob.UpdatedAt.Format(time.RFC3339Nano),
 	)
@@ -111,14 +120,18 @@ func (s *SQLiteRepository) Get(id string) (job.BuildJob, error) {
 	var createdAt, updatedAt string
 
 	err := s.db.QueryRow(`
-		SELECT id, status, result_json, error, created_at, updated_at
+		SELECT id, status, result_json, error,
+       		engine, platform, created_at, updated_at
 		FROM build_jobs
-		WHERE id = ?`, id,
+		WHERE id = ?
+		`, id,
 	).Scan(
 		&buildJob.ID,
 		&status,
 		&resultJSON,
 		&buildJob.Error,
+		&buildJob.Engine,
+		&buildJob.Platform,
 		&createdAt,
 		&updatedAt,
 	)
@@ -165,11 +178,14 @@ func (s *SQLiteRepository) Update(buildJob job.BuildJob) error {
 	result, err := s.db.Exec(`
 		UPDATE build_jobs
 		SET status = ?, result_json = ?, error = ?,
+			engine = ?, platform = ?,
 			created_at = ?, updated_at = ?
 		WHERE id = ?`,
 		string(buildJob.Status),
 		resultJSON,
 		buildJob.Error,
+		buildJob.Engine,
+		buildJob.Platform,
 		buildJob.CreatedAt.Format(time.RFC3339Nano),
 		buildJob.UpdatedAt.Format(time.RFC3339Nano),
 		buildJob.ID,
@@ -208,12 +224,42 @@ func encodeResult(result *runner.BuildResult) (any, error) {
 	return string(data), nil
 }
 
-func (s *SQLiteRepository) List() ([]job.BuildJob, error) {
-	rows, err := s.db.Query(`
-		SELECT id, status, result_json, error, created_at, updated_at
+func (s *SQLiteRepository) List(sortBy string, order string) ([]job.BuildJob, error) {
+
+	if sortBy == "" {
+		sortBy = "created_at"
+	}
+
+	if order == "" {
+		order = "desc"
+	}
+
+	allowedSortFields := map[string]string{
+		"created_at": "created_at",
+		"updated_at": "updated_at",
+		"engine":     "engine",
+		"platform":   "platform",
+	}
+
+	column, exists := allowedSortFields[sortBy]
+	if !exists {
+		return nil, fmt.Errorf("unsupported sort field: %s", sortBy)
+	}
+
+	order = strings.ToUpper(order)
+
+	if order != "ASC" && order != "DESC" {
+		return nil, fmt.Errorf("unsupported sort order: %s", order)
+	}
+
+	query := fmt.Sprintf(`
+    	SELECT id, status, result_json, error, engine, platform, created_at, updated_at
 		FROM build_jobs
-		ORDER BY created_at DESC
-	`)
+		ORDER BY %s %s
+	`, column, order)
+
+	rows, err := s.db.Query(query)
+
 	if err != nil {
 		return nil, fmt.Errorf("list build jobs: %w", err)
 	}
@@ -232,15 +278,17 @@ func (s *SQLiteRepository) List() ([]job.BuildJob, error) {
 			&status,
 			&resultJSON,
 			&buildJob.Error,
+			&buildJob.Engine,
+			&buildJob.Platform,
 			&createdAt,
 			&updatedAt,
 		)
 		if err != nil {
+
 			return nil, err
 		}
 
 		buildJob.Status = runner.BuildStatus(status)
-
 		buildJob.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt)
 		if err != nil {
 			return nil, err
@@ -318,40 +366,6 @@ func (s *SQLiteRepository) GetLogs(id string) (string, error) {
 	return output, nil
 }
 
-func (s *SQLiteRepository) Save(artifact runner.Artifact) error {
-	_, err := s.db.Exec(`
-		INSERT INTO artifacts (
-			id,
-			build_id,
-			project_path,
-			name,
-			path,
-			engine,
-			platform,
-			size,
-			checksum
-			created_at
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		artifact.ID,
-		artifact.BuildID,
-		artifact.ProjectPath,
-		artifact.Name,
-		artifact.Path,
-		artifact.Engine,
-		artifact.Platform,
-		artifact.Size,
-		artifact.Checksum,
-		artifact.CreatedAt.Format(time.RFC3339Nano),
-	)
-
-	if err != nil {
-		return fmt.Errorf("save artifact: %w", err)
-	}
-
-	return nil
-}
-
 func (s *SQLiteRepository) GetArtifact(id string) (runner.Artifact, error) {
 	var artifact runner.Artifact
 	var createdAt string
@@ -390,7 +404,7 @@ func (s *SQLiteRepository) GetArtifact(id string) (runner.Artifact, error) {
 	return artifact, nil
 }
 
-func (s *SQLiteRepository) ListByBuild(buildID string) ([]runner.Artifact, error) {
+func (s *SQLiteRepository) ListArtifactByBuild(buildID string) ([]runner.Artifact, error) {
 	rows, err := s.db.Query(`
 		SELECT id, build_id, project_path, name, path,
 		       engine, platform, size, checksum, created_at
@@ -439,4 +453,157 @@ func (s *SQLiteRepository) ListByBuild(buildID string) ([]runner.Artifact, error
 	}
 
 	return artifacts, nil
+}
+
+func (r *SQLiteRepository) DeleteArtifact(id string) error {
+	result, err := r.db.Exec(
+		`DELETE FROM artifacts WHERE id = ?`,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("delete artifact: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check deleted artifact: %w", err)
+	}
+
+	if rowsAffected == 0 {
+		return ErrArtifactNotFound
+	}
+
+	return nil
+}
+
+func (r *SQLiteRepository) ListAllArtifact() ([]runner.Artifact, error) {
+	rows, err := r.db.Query(`
+		SELECT id, build_id, project_path, name, path,
+		       engine, platform, size, checksum, created_at
+		FROM artifacts
+		ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list artifacts: %w", err)
+	}
+	defer rows.Close()
+
+	artifacts := make([]runner.Artifact, 0)
+
+	for rows.Next() {
+		var artifact runner.Artifact
+		var createdAt string
+
+		err := rows.Scan(
+			&artifact.ID,
+			&artifact.BuildID,
+			&artifact.ProjectPath,
+			&artifact.Name,
+			&artifact.Path,
+			&artifact.Engine,
+			&artifact.Platform,
+			&artifact.Size,
+			&artifact.Checksum,
+			&createdAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		artifact.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse artifact creation time: %w", err)
+		}
+
+		artifacts = append(artifacts, artifact)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return artifacts, nil
+}
+
+func ensureBuildJobColumns(db *sql.DB) error {
+	columns := []string{"engine", "platform"}
+
+	for _, column := range columns {
+		rows, err := db.Query("PRAGMA table_info(build_jobs)")
+		if err != nil {
+			return err
+		}
+
+		exists := false
+
+		for rows.Next() {
+			var cid int
+			var name, dataType string
+			var notNull, primaryKey int
+			var defaultValue sql.NullString
+
+			if err := rows.Scan(
+				&cid,
+				&name,
+				&dataType,
+				&notNull,
+				&defaultValue,
+				&primaryKey,
+			); err != nil {
+				rows.Close()
+				return err
+			}
+
+			if name == column {
+				exists = true
+			}
+		}
+
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+
+		rows.Close()
+
+		if !exists {
+			query := fmt.Sprintf(
+				"ALTER TABLE build_jobs ADD COLUMN %s TEXT NOT NULL DEFAULT ''",
+				column,
+			)
+
+			if _, err := db.Exec(query); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func (r *SQLiteRepository) SaveArtifact(artifact runner.Artifact) error {
+	_, err := r.db.Exec(`
+        INSERT INTO artifacts (
+            id, build_id, project_path, name, path,
+            engine, platform, size, checksum, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+		artifact.ID,
+		artifact.BuildID,
+		artifact.ProjectPath,
+		artifact.Name,
+		artifact.Path,
+		artifact.Engine,
+		artifact.Platform,
+		artifact.Size,
+		artifact.Checksum,
+		artifact.CreatedAt.Format(time.RFC3339Nano),
+	)
+
+	if err != nil {
+		return fmt.Errorf("save artifact: %w", err)
+	}
+
+	return nil
 }

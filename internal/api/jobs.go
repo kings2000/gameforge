@@ -2,7 +2,9 @@ package api
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -11,15 +13,6 @@ import (
 	"github.com/kings2000/gameforge/internal/runner"
 	"github.com/kings2000/gameforge/internal/storage"
 )
-
-type BuildJob struct {
-	ID        string
-	Status    runner.BuildStatus
-	Result    *runner.BuildResult
-	Error     string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
 
 type JobManager struct {
 	repo      storage.JobRepository
@@ -46,7 +39,9 @@ func NewJobManager(
 func (m *JobManager) Create(request runner.BuildRequest) (*job.BuildJob, error) {
 	buildJob := job.BuildJob{
 		ID:        uuid.NewString(),
-		Status:    runner.BuildStatus("queued"),
+		Engine:    request.Engine,
+		Platform:  request.Platform,
+		Status:    runner.BuildQueued,
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}
@@ -141,8 +136,8 @@ func (m *JobManager) execute(id string, request runner.BuildRequest) {
 	_ = m.repo.Update(buildJob)
 }
 
-func (m *JobManager) List() ([]job.BuildJob, error) {
-	return m.repo.List()
+func (m *JobManager) List(sortBy string, order string) ([]job.BuildJob, error) {
+	return m.repo.List(sortBy, order)
 }
 
 func (m *JobManager) GetLogs(id string) (string, error) {
@@ -275,7 +270,7 @@ func (m *JobManager) registerArtifact(
 		CreatedAt:   time.Now(),
 	}
 
-	return m.artifacts.Save(artifact)
+	return m.artifacts.SaveArtifact(artifact)
 }
 
 func (m *JobManager) GetArtifact(id string) (runner.Artifact, error) {
@@ -283,5 +278,187 @@ func (m *JobManager) GetArtifact(id string) (runner.Artifact, error) {
 }
 
 func (m *JobManager) ListBuildArtifacts(buildID string) ([]runner.Artifact, error) {
-	return m.artifacts.ListByBuild(buildID)
+	return m.artifacts.ListArtifactByBuild(buildID)
+}
+
+func (m *JobManager) VerifyArtifact(id string) (bool, error) {
+	artifact, err := m.artifacts.GetArtifact(id)
+	if err != nil {
+		return false, err
+	}
+
+	checksum, err := runner.CalculateChecksum(artifact.Path)
+	if err != nil {
+		return false, err
+	}
+
+	return checksum == artifact.Checksum, nil
+}
+
+func (m *JobManager) DeleteArtifact(id string) error {
+	artifact, err := m.artifacts.GetArtifact(id)
+	if err != nil {
+		return err
+	}
+
+	err = os.Remove(artifact.Path)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("delete artifact file: %w", err)
+	}
+
+	if err := m.artifacts.DeleteArtifact(id); err != nil {
+		return fmt.Errorf("delete artifact metadata: %w", err)
+	}
+
+	return nil
+}
+
+func (m *JobManager) CleanupArtifacts(olderThan time.Duration) (int, int64, error) {
+	artifacts, err := m.artifacts.ListAllArtifact()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	cutoff := time.Now().Add(-olderThan)
+
+	var deletedCount int
+	var freedSpace int64
+
+	for _, artifact := range artifacts {
+		if artifact.CreatedAt.After(cutoff) {
+			continue
+		}
+
+		// Validate the path before deleting anything.
+		safe, err := isArtifactPathSafe(artifact)
+		if err != nil {
+			return deletedCount, freedSpace, err
+		}
+
+		if !safe {
+			continue
+		}
+
+		if err := m.DeleteArtifact(artifact.ID); err != nil {
+			return deletedCount, freedSpace, err
+		}
+
+		deletedCount++
+		freedSpace += artifact.Size
+	}
+
+	return deletedCount, freedSpace, nil
+}
+
+func (m *JobManager) ApplyRetentionPolicy(policy runner.RetentionPolicy) (int, int64, error) {
+	artifacts, err := m.artifacts.ListAllArtifact()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	// Sort newest artifacts first.
+	sort.Slice(artifacts, func(i, j int) bool {
+		return artifacts[i].CreatedAt.After(artifacts[j].CreatedAt)
+	})
+
+	// Track the latest artifacts for each project.
+	projectCounts := make(map[string]int)
+	preservedBuilds := make(map[string]bool)
+
+	for _, id := range policy.PreserveBuildIDs {
+		preservedBuilds[id] = true
+	}
+
+	cutoff := time.Now().AddDate(0, 0, -policy.MaxAgeDays)
+
+	var deletedCount int
+	var freedSpace int64
+
+	for _, artifact := range artifacts {
+		projectCounts[artifact.ProjectPath]++
+
+		keepLatest := projectCounts[artifact.ProjectPath] <= policy.KeepLatest
+		keepBuild := preservedBuilds[artifact.BuildID]
+		olderThanLimit := artifact.CreatedAt.Before(cutoff)
+
+		if keepLatest || keepBuild || !olderThanLimit {
+			continue
+		}
+
+		safe, err := isArtifactPathSafe(artifact)
+		if err != nil {
+			return deletedCount, freedSpace, err
+		}
+
+		if !safe {
+			continue
+		}
+
+		if policy.DryRun {
+			deletedCount++
+			freedSpace += artifact.Size
+			continue
+		}
+
+		if err := m.DeleteArtifact(artifact.ID); err != nil {
+			return deletedCount, freedSpace, err
+		}
+		deletedCount++
+		freedSpace += artifact.Size
+	}
+
+	return deletedCount, freedSpace, nil
+}
+
+func (m *JobManager) GetSummary() (job.BuildSummary, error) {
+
+	buildJobs, err := m.List("created_at", "desc")
+	if err != nil {
+		return job.BuildSummary{}, err
+	}
+
+	summary := job.BuildSummary{
+		Total: len(buildJobs),
+	}
+
+	var totalDuration time.Duration
+	var completedBuilds int
+
+	for _, buildJob := range buildJobs {
+		switch string(buildJob.Status) {
+		case "success":
+			summary.Success++
+		case "failed":
+			summary.Failed++
+		case "running":
+			summary.Running++
+		case "queued":
+			summary.Queued++
+		}
+
+		if buildJob.Result != nil &&
+			(buildJob.Status == runner.BuildStatus("success") ||
+				buildJob.Status == runner.BuildStatus("failed")) {
+
+			totalDuration += buildJob.Result.Duration
+			completedBuilds++
+		}
+
+		if buildJob.Result != nil {
+			summary.TotalArtifactSize += buildJob.Result.ArtifactSize
+		}
+	}
+
+	completed := summary.Success + summary.Failed
+
+	if completed > 0 {
+		summary.SuccessRate = float64(summary.Success) / float64(completed) * 100
+		summary.FailureRate = float64(summary.Failed) / float64(completed) * 100
+	}
+
+	if completedBuilds > 0 {
+		summary.AverageDuration = totalDuration.Seconds() / float64(completedBuilds)
+	}
+
+	return summary, nil
 }
